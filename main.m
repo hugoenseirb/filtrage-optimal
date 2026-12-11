@@ -80,14 +80,71 @@ legend(sprintf('\\pm 1 ecart-type (%d runs)', M), 'EQM moyenne', 'Location', 'no
 title('EQM globale en fonction du nombre de particules');
 saveas(gcf, 'fig3_eqm_vs_N.png');
 
+%% ===== 3) Influence de l'initialisation (N = N_aff, M runs) =====
+dlist = [0 50 100 200 500 1000 2000];   % decalage de la position initiale (m)
+nd = length(dlist);
+eqm_k_ponct = zeros(nd, K);             % EQM(k) moyenne, nuage ponctuel
+eqm_ponct   = zeros(M, nd);             % EQM globale par run, nuage ponctuel
+eqm_etale   = zeros(M, nd);             % EQM globale par run, nuage etale
+
+for a = 1:nd
+    d  = dlist(a);
+    x0 = Xvrai(:,1) + [d/sqrt(2); 0; d/sqrt(2); 0];   % position decalee de d, vitesse vraie
+    sig0 = [d/sqrt(2); 0; d/sqrt(2); 0];              % dispersion du nuage etale
+    e2k = zeros(M, K);
+    for j = 1:M
+        % nuage ponctuel
+        xe = filtre_sir(Z, x0, N_aff, P);
+        e2 = (xe(1,:)-Xvrai(1,:)).^2 + (xe(3,:)-Xvrai(3,:)).^2;
+        e2k(j,:) = e2;
+        eqm_ponct(j,a) = sqrt(mean(e2));
+        % nuage etale
+        xe = filtre_sir(Z, x0, N_aff, P, sig0);
+        e2 = (xe(1,:)-Xvrai(1,:)).^2 + (xe(3,:)-Xvrai(3,:)).^2;
+        eqm_etale(j,a) = sqrt(mean(e2));
+    end
+    eqm_k_ponct(a,:) = sqrt(mean(e2k, 1));
+    fprintf('d = %4d m : EQM ponctuel = %7.1f m, EQM etale = %7.1f m\n', ...
+            d, mean(eqm_ponct(:,a)), mean(eqm_etale(:,a)));
+end
+
+% Figure 4 : influence de l'initialisation
+couleurs = turbo(nd);
+figure('Position', [100 100 1200 450]);
+
+% gauche : EQM(k) pour chaque decalage (nuage ponctuel)
+subplot(1,2,1); hold on;
+for a = 1:nd
+    semilogy(1:K, eqm_k_ponct(a,:), 'LineWidth', 1.5, 'Color', couleurs(a,:));
+end
+set(gca, 'YScale', 'log'); grid on;
+xlabel('k'); ylabel('EQM position (m)');
+legend(arrayfun(@(d) sprintf('d = %d m', d), dlist, 'UniformOutput', false), ...
+       'Location', 'northeast');
+title(sprintf('EQM(k), nuage initial ponctuel (N = %d)', N_aff));
+
+% droite : EQM globale vs decalage, ponctuel vs etale
+subplot(1,2,2); hold on;
+errorbar(1:nd, mean(eqm_ponct,1), std(eqm_ponct,0,1), 'o-', 'LineWidth', 2);
+errorbar(1:nd, mean(eqm_etale,1), std(eqm_etale,0,1), 's-', 'LineWidth', 2);
+set(gca, 'YScale', 'log'); grid on;
+xticks(1:nd); xticklabels(string(dlist));
+xlabel('Decalage initial d (m)'); ylabel('EQM sur toute la trajectoire (m)');
+legend('Nuage ponctuel', 'Nuage etale (\sigma_0 = d)', 'Location', 'northwest');
+title(sprintf('EQM globale vs decalage (%d runs)', M));
+
+saveas(gcf, 'fig4_init.png');
+
 %% ===================================================
 %% Filtre particulaire SIR (vectorise)
-function xest = filtre_sir(Z, x0, N, P)
+function [xest, neff_moy] = filtre_sir(Z, x0, N, P, sig0)
+    if nargin < 5, sig0 = zeros(4,1); end   % par defaut : nuage ponctuel
     K = size(Z, 2);
-    X = repmat(x0, 1, N);          % toutes les particules = vrai etat a t=1
+    X = x0 + sig0 .* randn(4, N);           % particules initiales
     w = ones(1, N) / N;
     xest = zeros(4, K);
-    xest(:,1) = x0;
+    xest(:,1) = X * w';
+    neff = zeros(1, K-1);
     for k = 2:K
         % prediction
         X = P.Phi * X + P.G * sqrt(P.su2) * randn(2, N);
@@ -100,9 +157,87 @@ function xest = filtre_sir(Z, x0, N, P)
             w = ones(1, N) / N;
         end
         w = w / sum(w);
+        neff(k-1) = 1 / sum(w.^2);          % taille effective avant reechantillonnage
         % estimation
         xest(:,k) = X * w';
         % reechantillonnage
         [X, w] = resampling(X, w);
     end
+    neff_moy = mean(neff);
 end
+%% ===== 4) Sensibilite aux bruits (N = N_aff, init exacte, M runs) =====
+Mb = 10;
+x0 = Xvrai(:,1);
+S0 = load('mesures_radar_non_bruitees.mat');  Zvrai = S0.Z;   % vraies (r, theta)
+
+% --- 4a) bruit d'etat su dans le filtre (mesures d'origine) ---
+su_list = [0.1 0.5 1 2 5 10 20];
+eqm_su = zeros(Mb, length(su_list));
+for a = 1:length(su_list)
+    Pa = P;  Pa.su2 = su_list(a)^2;
+    for j = 1:Mb
+        xe = filtre_sir(Z, x0, N_aff, Pa);
+        eqm_su(j,a) = sqrt(mean((xe(1,:)-Xvrai(1,:)).^2 + (xe(3,:)-Xvrai(3,:)).^2));
+    end
+    fprintf('su = %5.1f : EQM = %7.1f m\n', su_list(a), mean(eqm_su(:,a)));
+end
+
+% --- 4b) niveau du bruit de mesure (filtre adapte au vrai bruit) ---
+s_list = [0.01 0.03 0.1 0.3 1 2 4];          % facteur sur (sr, sth)
+eqm_s = zeros(Mb, length(s_list));  neff_s = zeros(Mb, length(s_list));
+for a = 1:length(s_list)
+    Pa = P;  Pa.sr2 = (s_list(a)*sr)^2;  Pa.sth2 = (s_list(a)*sth)^2;
+    for j = 1:Mb
+        Zb = Zvrai + [s_list(a)*sr*randn(1,K); s_list(a)*sth*randn(1,K)];
+        [xe, neff_s(j,a)] = filtre_sir(Zb, x0, N_aff, Pa);
+        eqm_s(j,a) = sqrt(mean((xe(1,:)-Xvrai(1,:)).^2 + (xe(3,:)-Xvrai(3,:)).^2));
+    end
+    fprintf('s = %5.2f (sr = %6.1f m) : EQM = %7.1f m, Neff moyen = %6.1f\n', ...
+            s_list(a), s_list(a)*sr, mean(eqm_s(:,a)), mean(neff_s(:,a)));
+end
+
+% --- 4c) sigma de mesure du filtre != vrai sigma (mesures d'origine) ---
+c_list = [0.1 0.25 0.5 1 2 4 8];             % facteur sur (sr, sth) du filtre
+eqm_c = zeros(Mb, length(c_list));  neff_c = zeros(Mb, length(c_list));
+for a = 1:length(c_list)
+    Pa = P;  Pa.sr2 = (c_list(a)*sr)^2;  Pa.sth2 = (c_list(a)*sth)^2;
+    for j = 1:Mb
+        [xe, neff_c(j,a)] = filtre_sir(Z, x0, N_aff, Pa);
+        eqm_c(j,a) = sqrt(mean((xe(1,:)-Xvrai(1,:)).^2 + (xe(3,:)-Xvrai(3,:)).^2));
+    end
+    fprintf('c = %5.2f : EQM = %7.1f m, Neff moyen = %6.1f\n', ...
+            c_list(a), mean(eqm_c(:,a)), mean(neff_c(:,a)));
+end
+
+% --- Figure 5 ---
+figure('Position', [100 100 1500 420]);
+
+subplot(1,3,1);
+errorbar(su_list, mean(eqm_su), std(eqm_su), 'o-', 'LineWidth', 2);
+set(gca, 'XScale', 'log', 'YScale', 'log'); grid on;
+xlabel('\sigma_u du filtre (m/s^2)'); ylabel('EQM (m)');
+title('(a) Bruit d''etat');
+
+subplot(1,3,2);
+yyaxis left;
+errorbar(s_list*sr, mean(eqm_s), std(eqm_s), 'o-', 'LineWidth', 2);
+set(gca, 'YScale', 'log'); ylabel('EQM (m)');
+yyaxis right;
+plot(s_list*sr, mean(neff_s), 's--', 'LineWidth', 1.5);
+set(gca, 'YScale', 'log'); ylabel('N_{eff} moyen');
+set(gca, 'XScale', 'log'); grid on;
+xlabel('\sigma_r vrai = \sigma_r filtre (m)   [\sigma_\theta proportionnel]');
+title('(b) Niveau du bruit de mesure');
+
+subplot(1,3,3);
+yyaxis left;
+errorbar(c_list, mean(eqm_c), std(eqm_c), 'o-', 'LineWidth', 2);
+set(gca, 'YScale', 'log'); ylabel('EQM (m)');
+yyaxis right;
+plot(c_list, mean(neff_c), 's--', 'LineWidth', 1.5);
+set(gca, 'YScale', 'log'); ylabel('N_{eff} moyen');
+set(gca, 'XScale', 'log'); grid on;
+xlabel('c = \sigma_{filtre} / \sigma_{vrai}');
+title('(c) Bruit de mesure mal specifie');
+
+saveas(gcf, 'fig5_bruits.png');
